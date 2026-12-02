@@ -256,12 +256,13 @@ export default function InventarioApp() {
       .insert({
         nombre_producto: v.nombreProducto, cantidad: v.cantidad, precio_venta: v.precioVenta, valor_total: v.valorTotal,
         cliente: v.cliente, fecha_entrega: v.fechaEntrega || null, metodo_pago: v.metodoPago,
+        compra_id: v.compraId || null,
       })
       .select()
       .single();
     if (error) {
       setError("No se pudo guardar la venta.");
-      return;
+      return false;
     }
     pushHistorial("ventas", { tabla: "ventas", tipo: "insert", ids: [data.id] });
     if (Number(v.abono) > 0) {
@@ -275,6 +276,65 @@ export default function InventarioApp() {
       else pushHistorial("ventas", { tabla: "abonos_venta", tipo: "insert", ids: [abonoData.id] });
     }
     fetchAll();
+    return true;
+  }
+  // Copia (no mueve) una línea de compra a Ventas: la compra queda intacta y
+  // la venta queda enlazada a ella con compra_id, para saber cuántas
+  // unidades de esa compra ya se vendieron. No toca el inventario, porque
+  // esas unidades salen directo de la compra (no estaban en inventario).
+  async function copiarCompraAVenta(compra, datos) {
+    return addVenta({
+      compraId: compra.id,
+      nombreProducto: compra.nombre_producto,
+      cantidad: datos.cantidad,
+      precioVenta: datos.precioVenta,
+      valorTotal: datos.cantidad * datos.precioVenta,
+      cliente: datos.cliente,
+      fechaEntrega: datos.fechaEntrega,
+      fechaPago: datos.fechaPago,
+      abono: datos.abono,
+      metodoPago: datos.metodoPago,
+    });
+  }
+  // Copia (no mueve) una línea de compra al Inventario. Si se eligió un
+  // producto que ya existe, le suma la cantidad; si no, crea el producto.
+  // La compra queda igual, salvo cantidad_a_inventario, que lleva la cuenta
+  // de cuántas unidades de esa compra ya se pasaron al inventario.
+  async function copiarCompraAInventario(compra, datos) {
+    const existente = datos.productoId ? productos.find((p) => p.id === datos.productoId) : null;
+    if (existente) {
+      const ubicaciones = (existente["Ubicación"] || "").split(",").map((u) => u.trim()).filter(Boolean);
+      if (datos.ubicacion && !ubicaciones.includes(datos.ubicacion)) ubicaciones.push(datos.ubicacion);
+      const patch = {
+        cantidad: (Number(existente.cantidad) || 0) + datos.cantidad,
+        "Ubicación": ubicaciones.join(", ") || null,
+      };
+      if (datos.actualizarCosto) patch.costo = datos.costo;
+      const { error } = await supabase.from("productos").update(patch).eq("id", existente.id);
+      if (error) {
+        setError("No se pudo copiar la compra al inventario.");
+        return false;
+      }
+      pushHistorial("productos", { tabla: "productos", tipo: "update", id: existente.id, previous: omitId(existente) });
+    } else {
+      const { data, error } = await supabase.from("productos").insert({
+        nombre: datos.nombre, sku: datos.sku || null, cantidad: datos.cantidad, costo: datos.costo,
+        "Ubicación": datos.ubicacion || null,
+      }).select().single();
+      if (error) {
+        setError("No se pudo copiar la compra al inventario.");
+        return false;
+      }
+      pushHistorial("productos", { tabla: "productos", tipo: "insert", ids: [data.id] });
+    }
+    const { error: compraError } = await supabase
+      .from("compras")
+      .update({ cantidad_a_inventario: (Number(compra.cantidad_a_inventario) || 0) + datos.cantidad })
+      .eq("id", compra.id);
+    if (compraError) setError("El producto se copió al inventario, pero no se pudo actualizar el control de la compra.");
+    else pushHistorial("compras", { tabla: "compras", tipo: "update", id: compra.id, previous: omitId(compra) });
+    await fetchAll();
+    return true;
   }
   // Registra una venta a partir de un producto de inventario y descuenta la
   // cantidad vendida del stock. Los datos que faltan (cliente, precio de
@@ -451,7 +511,8 @@ export default function InventarioApp() {
         )}
         {tab === "compras" && (
           <ComprasTab
-            productos={productos} compras={compras} onAdd={addCompra} onDelete={deleteCompra} onUpdate={updateCompra} onImportMany={importCompras}
+            productos={productos} compras={compras} ventas={ventas} clientes={clientes} onAdd={addCompra} onDelete={deleteCompra} onUpdate={updateCompra} onImportMany={importCompras}
+            onCopiarAInventario={copiarCompraAInventario} onCopiarAVenta={copiarCompraAVenta}
             onRevertir={() => revertirSeccion("compras")} puedeRevertir={historial.compras.length > 0}
           />
         )}
@@ -781,7 +842,9 @@ function InventarioTab({ productos, clientes, onAdd, onDelete, onUpdate, onMover
   );
 }
 
-function MoverAVentaModal({ producto, clientes, onClose, onConfirm }) {
+// También se usa desde Compras ("Copiar a ventas"): ahí `producto` es
+// { nombre, cantidad: unidades libres de la compra } y cambian los textos.
+function MoverAVentaModal({ producto, clientes, onClose, onConfirm, titulo = "Mover a ventas", etiquetaDisponible = "Disponible en inventario" }) {
   const [form, setForm] = useState({
     cantidad: String(Number(producto.cantidad) || 1),
     precioVenta: "",
@@ -818,11 +881,11 @@ function MoverAVentaModal({ producto, clientes, onClose, onConfirm }) {
     <div style={styles.modalOverlay} onClick={onClose}>
       <div style={styles.modalCard} onClick={(e) => e.stopPropagation()}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
-          <h3 style={{ ...styles.sectionTitle, margin: 0 }}>Mover a ventas</h3>
+          <h3 style={{ ...styles.sectionTitle, margin: 0 }}>{titulo}</h3>
           <button type="button" style={styles.iconBtn} onClick={onClose} title="Cerrar"><X size={16} /></button>
         </div>
         <p style={{ fontSize: 13, color: "#8B6B76", margin: "0 0 16px" }}>
-          <strong>{producto.nombre}</strong> · Disponible en inventario: {disponible}
+          <strong>{producto.nombre}</strong> · {etiquetaDisponible}: {disponible}
         </p>
         <form onSubmit={submit}>
           <div style={styles.formGrid}>
@@ -870,8 +933,23 @@ function MoverAVentaModal({ producto, clientes, onClose, onConfirm }) {
 }
 
 /* ---------------- COMPRAS ---------------- */
-function ComprasTab({ productos, compras, onAdd, onDelete, onUpdate, onImportMany, onRevertir, puedeRevertir }) {
+function ComprasTab({ productos, compras, ventas, clientes, onAdd, onDelete, onUpdate, onImportMany, onCopiarAInventario, onCopiarAVenta, onRevertir, puedeRevertir }) {
   const [showForm, setShowForm] = useState(false);
+  const [copiandoAInventario, setCopiandoAInventario] = useState(null);
+  const [copiandoAVenta, setCopiandoAVenta] = useState(null);
+
+  // Control de cada compra: cuántas unidades ya se copiaron a ventas
+  // (ventas enlazadas por compra_id) y al inventario (cantidad_a_inventario).
+  // Lo que sobra son las unidades "libres" que aún se pueden copiar.
+  const vendidasPorCompra = new Map();
+  for (const v of ventas || []) {
+    if (v.compra_id) vendidasPorCompra.set(v.compra_id, (vendidasPorCompra.get(v.compra_id) || 0) + (Number(v.cantidad) || 0));
+  }
+  const controlCompra = (c) => {
+    const vendidas = vendidasPorCompra.get(c.id) || 0;
+    const enInventario = Number(c.cantidad_a_inventario) || 0;
+    return { vendidas, enInventario, libres: (Number(c.cantidad) || 0) - vendidas - enInventario };
+  };
   const [form, setForm] = useState({ nombreProducto: "", sku: "", cantidad: "1", valorUnitario: "", fecha: today(), quienPago: "", factura: "" });
   const [facturaFiltro, setFacturaFiltro] = useState("");
   const [productoFiltroDetalle, setProductoFiltroDetalle] = useState("");
@@ -1240,18 +1318,22 @@ function ComprasTab({ productos, compras, onAdd, onDelete, onUpdate, onImportMan
             <tr>
               <th style={styles.th}>Fecha</th><th style={styles.th}>Producto</th><th style={styles.th}>SKU</th><th style={styles.th}>Cant.</th>
               <th style={styles.th}>Valor unit.</th><th style={styles.th}>Total</th><th style={styles.th}>Quién pagó</th>
-              <th style={styles.th}>Factura</th><th style={styles.th}></th>
+              <th style={styles.th}>Factura</th><th style={styles.th} title="Unidades copiadas a ventas / a inventario / sin asignar">Vendido · Inv. · Libres</th>
+              <th style={styles.th}></th>
             </tr>
           </thead>
           <tbody>
             {sorted.length === 0 && (
               <tr>
-                <td colSpan={9} style={styles.emptyCell}>
+                <td colSpan={10} style={styles.emptyCell}>
                   {hayFiltrosDetalle ? "Ningún resultado coincide con los filtros." : "Selecciona una factura o busca por producto/SKU arriba para ver el detalle de las compras."}
                 </td>
               </tr>
             )}
-            {sorted.map((c) => (
+            {sorted.map((c) => {
+              const ctl = controlCompra(c);
+              const sinLibres = ctl.libres <= 0;
+              return (
               <tr key={c.id}>
                 <td style={styles.td}>
                   <FechaPagoInput value={c.fecha} onSave={(nueva) => onUpdate(c.id, { fecha: nueva })} />
@@ -1275,11 +1357,169 @@ function ComprasTab({ productos, compras, onAdd, onDelete, onUpdate, onImportMan
                 <td style={styles.td}>
                   <TextCellInput value={c.factura} onSave={(nuevo) => onUpdate(c.id, { factura: nuevo })} width={110} />
                 </td>
-                <td style={styles.td}><button style={styles.iconBtn} onClick={() => onDelete(c.id)} title="Eliminar compra"><Trash2 size={15} /></button></td>
+                <td style={{ ...styles.td, whiteSpace: "nowrap" }}>
+                  {ctl.vendidas} · {ctl.enInventario} ·{" "}
+                  <strong style={{ color: ctl.libres < 0 ? "#B3261E" : ctl.libres > 0 ? "#2E7D32" : "#8B6B76" }}>{ctl.libres}</strong>
+                </td>
+                <td style={{ ...styles.td, whiteSpace: "nowrap" }}>
+                  <button
+                    style={{ ...styles.iconBtn, opacity: sinLibres ? 0.35 : 1 }} disabled={sinLibres}
+                    onClick={() => setCopiandoAInventario(c)}
+                    title={sinLibres ? "No quedan unidades libres de esta compra" : "Copiar a inventario"}
+                  ><Package size={15} /></button>
+                  <button
+                    style={{ ...styles.iconBtn, opacity: sinLibres ? 0.35 : 1 }} disabled={sinLibres}
+                    onClick={() => setCopiandoAVenta(c)}
+                    title={sinLibres ? "No quedan unidades libres de esta compra" : "Copiar a ventas"}
+                  ><TrendingUp size={15} /></button>
+                  <button style={styles.iconBtn} onClick={() => onDelete(c.id)} title="Eliminar compra"><Trash2 size={15} /></button>
+                </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
+      </div>
+
+      {copiandoAInventario && (
+        <CopiarAInventarioModal
+          compra={copiandoAInventario}
+          libres={controlCompra(copiandoAInventario).libres}
+          productos={productos}
+          onClose={() => setCopiandoAInventario(null)}
+          onConfirm={async (datos) => {
+            const ok = await onCopiarAInventario(copiandoAInventario, datos);
+            if (ok) setCopiandoAInventario(null);
+          }}
+        />
+      )}
+      {copiandoAVenta && (
+        <MoverAVentaModal
+          producto={{ nombre: productoNombreValor(copiandoAVenta), cantidad: controlCompra(copiandoAVenta).libres }}
+          clientes={clientes}
+          titulo="Copiar a ventas"
+          etiquetaDisponible={`Factura ${copiandoAVenta.factura || "—"} · Unidades libres de esta compra`}
+          onClose={() => setCopiandoAVenta(null)}
+          onConfirm={async (datos) => {
+            const ok = await onCopiarAVenta({ ...copiandoAVenta, nombre_producto: productoNombreValor(copiandoAVenta) }, datos);
+            if (ok) setCopiandoAVenta(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+// Ventana para copiar una línea de compra al inventario. Pide lo que la
+// compra no tiene (ubicación) y deja revisar todo antes de guardar. Si ya
+// hay un producto con el mismo SKU, por defecto le suma las unidades en vez
+// de crear un producto duplicado.
+function CopiarAInventarioModal({ compra, libres, productos, onClose, onConfirm }) {
+  const skuCompra = (compra.sku || "").trim().toLowerCase();
+  const coincidencia = skuCompra ? productos.find((p) => (p.sku || "").trim().toLowerCase() === skuCompra) : null;
+  const [form, setForm] = useState({
+    productoId: coincidencia ? coincidencia.id : "",
+    nombre: compra.nombre_producto || "",
+    sku: compra.sku || "",
+    cantidad: String(Math.max(libres, 1)),
+    costo: String(Number(compra.valor_unitario) || 0),
+    ubicacion: "",
+    actualizarCosto: false,
+  });
+  const [submitting, setSubmitting] = useState(false);
+  const existente = form.productoId ? productos.find((p) => p.id === form.productoId) : null;
+  const cantidad = Number(form.cantidad) || 0;
+  const cantidadInvalida = cantidad < 1 || cantidad > libres;
+
+  async function submit(e) {
+    e.preventDefault();
+    if (submitting || cantidadInvalida) return;
+    if (!existente && !form.nombre.trim()) return;
+    setSubmitting(true);
+    try {
+      await onConfirm({
+        productoId: existente ? existente.id : null,
+        nombre: form.nombre.trim(),
+        sku: form.sku.trim(),
+        cantidad,
+        costo: Number(form.costo) || 0,
+        ubicacion: form.ubicacion,
+        actualizarCosto: form.actualizarCosto,
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div style={styles.modalOverlay} onClick={onClose}>
+      <div style={styles.modalCard} onClick={(e) => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+          <h3 style={{ ...styles.sectionTitle, margin: 0 }}>Copiar a inventario</h3>
+          <button type="button" style={styles.iconBtn} onClick={onClose} title="Cerrar"><X size={16} /></button>
+        </div>
+        <p style={{ fontSize: 13, color: "#8B6B76", margin: "0 0 16px" }}>
+          <strong>{compra.nombre_producto}</strong> · Factura {compra.factura || "—"} · Unidades libres de esta compra: {libres}
+        </p>
+        <form onSubmit={submit}>
+          <div style={styles.formGrid}>
+            <Field label="Agregar a *" wide>
+              <select style={styles.input} value={form.productoId} onChange={(e) => setForm({ ...form, productoId: e.target.value })}>
+                <option value="">Crear producto nuevo</option>
+                {productos.map((p) => (
+                  <option key={p.id} value={p.id}>{p.nombre}{p.sku ? ` (${p.sku})` : ""} · {Number(p.cantidad) || 0} en inventario</option>
+                ))}
+              </select>
+            </Field>
+            {!existente && (
+              <>
+                <Field label="Nombre del producto *">
+                  <input style={styles.input} value={form.nombre} onChange={(e) => setForm({ ...form, nombre: e.target.value })} required />
+                </Field>
+                <Field label="SKU / Referencia">
+                  <input style={styles.input} value={form.sku} onChange={(e) => setForm({ ...form, sku: e.target.value })} />
+                </Field>
+              </>
+            )}
+            <Field label="Cantidad a copiar *">
+              <input type="number" min="1" max={libres} style={styles.input} value={form.cantidad} onChange={(e) => setForm({ ...form, cantidad: e.target.value })} required />
+            </Field>
+            <Field label="Costo (compra) c/u *">
+              <input type="number" min="0" style={styles.input} value={form.costo} onChange={(e) => setForm({ ...form, costo: e.target.value })} required />
+            </Field>
+            <Field label="Ubicación *">
+              <select style={styles.input} value={form.ubicacion} onChange={(e) => setForm({ ...form, ubicacion: e.target.value })} required>
+                <option value="">Selecciona…</option>
+                {UBICACION_OPCIONES.map((o) => <option key={o} value={o}>{o}</option>)}
+              </select>
+            </Field>
+          </div>
+          {existente && (
+            <div style={{ fontSize: 13, color: "#5C4650", marginTop: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+              <span>
+                Se sumarán <strong>{cantidad}</strong> unidades a <strong>{existente.nombre}</strong>:{" "}
+                {Number(existente.cantidad) || 0} → <strong>{(Number(existente.cantidad) || 0) + cantidad}</strong>.
+              </span>
+              {Number(existente.costo) !== (Number(form.costo) || 0) && (
+                <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  <input type="checkbox" checked={form.actualizarCosto} onChange={(e) => setForm({ ...form, actualizarCosto: e.target.checked })} />
+                  Cambiar el costo del producto de {fmt(existente.costo)} a {fmt(form.costo)}
+                </label>
+              )}
+            </div>
+          )}
+          {cantidadInvalida && (
+            <p style={{ fontSize: 12.5, color: "#B3261E", margin: "10px 0 0" }}>
+              La cantidad debe estar entre 1 y {libres} (las unidades libres de esta compra).
+            </p>
+          )}
+          <div style={styles.formActions}>
+            <button type="button" style={styles.ghostBtn} onClick={onClose}>Cancelar</button>
+            <button type="submit" style={styles.primaryBtn} disabled={submitting || cantidadInvalida}>
+              {submitting ? "Guardando…" : "Confirmar copia"}
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   );

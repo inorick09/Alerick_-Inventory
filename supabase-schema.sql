@@ -51,6 +51,14 @@ create table if not exists ventas (
 alter table ventas add column if not exists nombre_producto text;
 alter table ventas add column if not exists fecha_pago date;
 
+-- Copiar productos de Compras a Inventario / Ventas (sin mover la compra):
+-- cantidad_a_inventario cuenta cuántas unidades de cada compra ya se copiaron
+-- al inventario, y ventas.compra_id enlaza cada venta con la compra de donde
+-- salió. Con eso la pestaña Compras muestra cuántas unidades quedan libres.
+alter table compras add column if not exists cantidad_a_inventario numeric not null default 0;
+alter table ventas add column if not exists compra_id uuid references compras(id) on delete set null;
+create index if not exists ventas_compra_id_idx on ventas(compra_id);
+
 -- fecha_entrega ahora acepta valores vacíos (antes era NOT NULL, lo que forzaba
 -- fechas placeholder tipo 0001-01-01 en registros importados sin fecha real):
 alter table ventas alter column fecha_entrega drop not null;
