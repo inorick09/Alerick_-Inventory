@@ -14,6 +14,12 @@ create table if not exists productos (
 -- Si la tabla productos ya existía antes de agregar la cantidad manual, ejecuta esta línea:
 alter table productos add column if not exists cantidad numeric default 0;
 
+-- Ubicación de cada producto (texto libre; si está en varios sitios se
+-- separan con comas, ej. "Casa, Local"). La app filtra el inventario y
+-- calcula el costo por ubicación con esta columna. El nombre lleva tilde y
+-- mayúscula, así que siempre va entre comillas dobles. Seguro de re-correr.
+alter table productos add column if not exists "Ubicación" text;
+
 create table if not exists compras (
   id uuid primary key default gen_random_uuid(),
   producto_id uuid references productos(id) on delete set null,
@@ -287,12 +293,20 @@ create trigger trg_normalizar_cliente_por_comprar
   for each row execute function fn_normalizar_cliente();
 
 -- Habilita el acceso en tiempo real (para que ambos vean los cambios del otro al instante)
-alter publication supabase_realtime add table productos;
-alter publication supabase_realtime add table compras;
-alter publication supabase_realtime add table ventas;
-alter publication supabase_realtime add table pagos_pendientes;
-alter publication supabase_realtime add table por_comprar;
-alter publication supabase_realtime add table clientes;
+-- (solo agrega las tablas que aún no estén, así el script se puede volver a correr sin error)
+do $$
+declare
+  t text;
+begin
+  foreach t in array array['productos', 'compras', 'ventas', 'pagos_pendientes', 'por_comprar', 'clientes'] loop
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t
+    ) then
+      execute format('alter publication supabase_realtime add table public.%I', t);
+    end if;
+  end loop;
+end $$;
 
 -- Seguridad a nivel de fila (RLS): la app ahora exige inicio de sesión (Supabase Auth).
 -- Solo usuarios autenticados (con cuenta creada en Authentication > Users) pueden leer o
@@ -309,10 +323,15 @@ drop policy if exists "acceso total compras" on compras;
 drop policy if exists "acceso total ventas" on ventas;
 drop policy if exists "acceso total pagos_pendientes" on pagos_pendientes;
 
+drop policy if exists "solo autenticados productos" on productos;
 create policy "solo autenticados productos" on productos for all using (auth.role() = 'authenticated') with check (auth.role() = 'authenticated');
+drop policy if exists "solo autenticados compras" on compras;
 create policy "solo autenticados compras" on compras for all using (auth.role() = 'authenticated') with check (auth.role() = 'authenticated');
+drop policy if exists "solo autenticados ventas" on ventas;
 create policy "solo autenticados ventas" on ventas for all using (auth.role() = 'authenticated') with check (auth.role() = 'authenticated');
+drop policy if exists "solo autenticados pagos_pendientes" on pagos_pendientes;
 create policy "solo autenticados pagos_pendientes" on pagos_pendientes for all using (auth.role() = 'authenticated') with check (auth.role() = 'authenticated');
+drop policy if exists "solo autenticados por_comprar" on por_comprar;
 create policy "solo autenticados por_comprar" on por_comprar for all using (auth.role() = 'authenticated') with check (auth.role() = 'authenticated');
 
 alter table clientes enable row level security;

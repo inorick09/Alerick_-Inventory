@@ -6,8 +6,27 @@ import { NextResponse } from "next/server";
 // (su copia interna y antigua de pdf.js unía las palabras: "TRENDY SHOP"
 // quedaba como "TRENDYSHOP").
 import { extractText, getDocumentProxy } from "unpdf";
+import { createClient } from "@supabase/supabase-js";
 
 export const runtime = "nodejs";
+
+// Solo usuarios con sesión iniciada (Erick o Alejandra) pueden usar este
+// endpoint. La app envía el token de Supabase en el encabezado Authorization
+// y aquí se valida contra Supabase Auth antes de leer el PDF.
+async function usuarioAutenticado(request) {
+  const auth = request.headers.get("authorization") || "";
+  const m = auth.match(/^Bearer\s+(.+)$/i);
+  if (!m) return null;
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!url || !anonKey) return null;
+  const supabase = createClient(url, anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { data, error } = await supabase.auth.getUser(m[1]);
+  if (error || !data?.user) return null;
+  return data.user;
+}
 
 async function extraerTextoPdf(buffer) {
   const pdf = await getDocumentProxy(new Uint8Array(buffer));
@@ -122,6 +141,13 @@ function extraerItems(texto) {
 }
 
 export async function POST(request) {
+  const user = await usuarioAutenticado(request).catch(() => null);
+  if (!user) {
+    return NextResponse.json(
+      { error: "Tu sesión expiró o no has iniciado sesión. Vuelve a entrar e inténtalo de nuevo." },
+      { status: 401 }
+    );
+  }
   try {
     const formData = await request.formData();
     const file = formData.get("factura");
