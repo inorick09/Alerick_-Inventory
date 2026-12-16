@@ -257,11 +257,16 @@ export default function InventarioApp() {
         nombre_producto: v.nombreProducto, cantidad: v.cantidad, precio_venta: v.precioVenta, valor_total: v.valorTotal,
         cliente: v.cliente, fecha_entrega: v.fechaEntrega || null, metodo_pago: v.metodoPago,
         compra_id: v.compraId || null,
+        producto_id: v.productoId || null,
       })
       .select()
       .single();
     if (error) {
-      setError("No se pudo guardar la venta.");
+      // Si la venta sale del inventario, la base descuenta el stock en la
+      // misma operación (trigger trg_ajustar_stock_por_venta) y rechaza la
+      // venta entera si no hay unidades suficientes.
+      setError(error.hint === "stock_insuficiente" ? error.message : "No se pudo guardar la venta.");
+      await fetchAll();
       return false;
     }
     pushHistorial("ventas", { tabla: "ventas", tipo: "insert", ids: [data.id] });
@@ -336,11 +341,15 @@ export default function InventarioApp() {
     await fetchAll();
     return true;
   }
-  // Registra una venta a partir de un producto de inventario y descuenta la
-  // cantidad vendida del stock. Los datos que faltan (cliente, precio de
-  // venta, etc.) los pide el modal MoverAVentaModal antes de llegar aquí.
+  // Registra una venta a partir de un producto de inventario. La venta queda
+  // enlazada al producto con producto_id y es la base de datos (trigger
+  // trg_ajustar_stock_por_venta) la que descuenta el stock en la misma
+  // transacción: o se guardan las dos cosas o ninguna. Al borrar la venta (o
+  // revertir su creación) las unidades vuelven solas al inventario. Los datos
+  // que faltan (cliente, precio, etc.) los pide el modal MoverAVentaModal.
   async function moverProductoAVenta(producto, datos) {
-    await addVenta({
+    return addVenta({
+      productoId: producto.id,
       nombreProducto: producto.nombre,
       cantidad: datos.cantidad,
       precioVenta: datos.precioVenta,
@@ -351,8 +360,6 @@ export default function InventarioApp() {
       abono: datos.abono,
       metodoPago: datos.metodoPago,
     });
-    const restante = Math.max((Number(producto.cantidad) || 0) - datos.cantidad, 0);
-    await updateProducto(producto.id, { cantidad: restante });
   }
   async function deleteVenta(id) {
     const row = ventas.find((v) => v.id === id);
@@ -375,7 +382,7 @@ export default function InventarioApp() {
     setVentas((prev) => prev.map((v) => (v.id === id ? { ...v, ...patch } : v)));
     const { error } = await supabase.from("ventas").update(patch).eq("id", id);
     if (error) {
-      setError("No se pudo actualizar la venta.");
+      setError(error.hint === "stock_insuficiente" ? error.message : "No se pudo actualizar la venta.");
       fetchAll();
     } else if (previous) {
       pushHistorial("ventas", { tabla: "ventas", tipo: "update", id, previous: omitIdVenta(previous) });
@@ -1165,8 +1172,8 @@ function InventarioTab({ productos, clientes, onAdd, onDelete, onUpdate, onMover
           clientes={clientes}
           onClose={() => setMoviendo(null)}
           onConfirm={async (datos) => {
-            await onMoverAVentas(moviendo, datos);
-            setMoviendo(null);
+            const ok = await onMoverAVentas(moviendo, datos);
+            if (ok) setMoviendo(null);
           }}
         />
       )}
