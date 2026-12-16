@@ -203,6 +203,74 @@ create trigger trg_recalcular_venta_pago_por_total
   before insert or update of valor_total on ventas
   for each row execute function fn_recalcular_venta_pago_por_total();
 
+-- Stock que siempre cuadra: el inventario se ajusta solo, dentro de la misma
+-- transacción que la venta. Una venta con `producto_id` (la que se crea con
+-- "Mover a ventas" desde Inventario) descuenta sus unidades de ese producto al
+-- crearse, las devuelve al borrarse (o al revertir su creación) y ajusta la
+-- diferencia si se le cambia la cantidad. Si no hay unidades suficientes, la
+-- base rechaza la venta completa: nunca queda una venta sin su descuento ni un
+-- descuento sin su venta. Las ventas copiadas desde Compras (`compra_id`, sin
+-- `producto_id`) no tocan el inventario, igual que antes. Seguro de re-correr.
+create or replace function fn_ajustar_stock_por_venta()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_devolver_id uuid;
+  v_devolver numeric := 0;
+  v_descontar_id uuid;
+  v_descontar numeric := 0;
+  v_nombre text;
+  v_disponible numeric;
+begin
+  if TG_OP in ('UPDATE', 'DELETE') and old.producto_id is not null then
+    v_devolver_id := old.producto_id;
+    v_devolver := coalesce(old.cantidad, 0);
+  end if;
+  if TG_OP in ('INSERT', 'UPDATE') and new.producto_id is not null then
+    v_descontar_id := new.producto_id;
+    v_descontar := coalesce(new.cantidad, 0);
+  end if;
+
+  -- Mismo producto en un UPDATE: solo se mueve la diferencia.
+  if v_devolver_id is not null and v_devolver_id = v_descontar_id then
+    v_descontar := v_descontar - v_devolver;
+    v_devolver := 0;
+  end if;
+
+  if v_devolver_id is not null and v_devolver <> 0 then
+    update productos set cantidad = coalesce(cantidad, 0) + v_devolver where id = v_devolver_id;
+  end if;
+
+  if v_descontar_id is not null and v_descontar <> 0 then
+    -- El UPDATE bloquea la fila del producto, así que dos ventas simultáneas
+    -- del mismo producto no pueden vender las mismas unidades.
+    update productos set cantidad = coalesce(cantidad, 0) - v_descontar
+    where id = v_descontar_id and coalesce(cantidad, 0) - v_descontar >= 0;
+    if not found then
+      select nombre, coalesce(cantidad, 0) into v_nombre, v_disponible from productos where id = v_descontar_id;
+      if found then
+        raise exception 'Stock insuficiente de "%": quedan % unidades.', v_nombre, v_disponible
+          using errcode = 'P0001', hint = 'stock_insuficiente';
+      end if;
+    end if;
+  end if;
+
+  return coalesce(new, old);
+end;
+$$;
+
+revoke execute on function fn_ajustar_stock_por_venta() from public;
+revoke execute on function fn_ajustar_stock_por_venta() from anon;
+revoke execute on function fn_ajustar_stock_por_venta() from authenticated;
+
+drop trigger if exists trg_ajustar_stock_por_venta on ventas;
+create trigger trg_ajustar_stock_por_venta
+  after insert or delete or update of cantidad, producto_id on ventas
+  for each row execute function fn_ajustar_stock_por_venta();
+
 create table if not exists pagos_pendientes (
   id uuid primary key default gen_random_uuid(),
   nombre text not null,
