@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef, Fragment } from "react";
-import { Package, ShoppingCart, TrendingUp, Plus, Trash2, Search, Sparkles, AlertCircle, AlertTriangle, SlidersHorizontal, Wallet, ClipboardList, Download, Upload, Loader2, X, Undo2 } from "lucide-react";
+import { Package, ShoppingCart, TrendingUp, Plus, Trash2, Search, Sparkles, AlertCircle, AlertTriangle, SlidersHorizontal, Wallet, ClipboardList, Download, Upload, Loader2, X, Undo2, Sun, MessageCircle, Truck, Copy, ChevronDown, ChevronRight, Check } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 
 const fmt = (n) =>
@@ -47,7 +47,7 @@ async function fetchAllRows(buildQuery, pageSize = 1000) {
 }
 
 export default function InventarioApp() {
-  const [tab, setTab] = useState("inventario");
+  const [tab, setTab] = useState("hoy");
   const [productos, setProductos] = useState([]);
   const [compras, setCompras] = useState([]);
   const [ventas, setVentas] = useState([]);
@@ -468,6 +468,20 @@ export default function InventarioApp() {
     }
   }
 
+  // Guarda (o borra) el teléfono de WhatsApp de un cliente. ventas.cliente ya
+  // viene normalizado contra clientes.nombre (trigger fn_normalizar_cliente),
+  // así que se busca por nombre; si el cliente aún no existe en el catálogo
+  // (datos viejos), se crea con su teléfono.
+  async function guardarTelefonoCliente(nombre, telefono) {
+    const valor = (telefono || "").trim() || null;
+    setClientes((prev) => prev.map((c) => (c.nombre === nombre ? { ...c, telefono: valor } : c)));
+    const { error } = await supabase.from("clientes").upsert({ nombre, telefono: valor }, { onConflict: "nombre" });
+    if (error) {
+      setError("No se pudo guardar el teléfono del cliente.");
+      fetchAll();
+    }
+  }
+
   if (loading) {
     return (
       <div style={styles.loadingScreen}>
@@ -491,6 +505,7 @@ export default function InventarioApp() {
       </header>
 
       <nav style={styles.tabs}>
+        <TabButton icon={Sun} label="Hoy" active={tab === "hoy"} onClick={() => setTab("hoy")} />
         <TabButton icon={Package} label="Inventario" active={tab === "inventario"} onClick={() => setTab("inventario")} />
         <TabButton icon={ShoppingCart} label="Compras" active={tab === "compras"} onClick={() => setTab("compras")} />
         <TabButton icon={TrendingUp} label="Ventas" active={tab === "ventas"} onClick={() => setTab("ventas")} />
@@ -503,6 +518,20 @@ export default function InventarioApp() {
       )}
 
       <main style={styles.main}>
+        {tab === "hoy" && (
+          <HoyTab
+            ventas={ventas}
+            abonos={abonos}
+            porComprar={porComprar}
+            clientes={clientes}
+            onGuardarTelefono={guardarTelefonoCliente}
+            onAddAbono={addAbono}
+            onUpdateAbono={updateAbonoEntry}
+            onDeleteAbono={deleteAbonoEntry}
+            onUpdateFechaEntrega={updateFechaEntrega}
+            onIrA={setTab}
+          />
+        )}
         {tab === "inventario" && (
           <InventarioTab
             productos={productos} clientes={clientes} onAdd={addProducto} onDelete={deleteProducto} onUpdate={updateProducto} onMoverAVentas={moverProductoAVenta}
@@ -571,6 +600,309 @@ function RevertirButton({ onRevertir, puedeRevertir }) {
     >
       <Undo2 size={15} /> Revertir cambios
     </button>
+  );
+}
+
+/* ---------------- HOY ---------------- */
+// Pantalla de inicio: lo que hay que hacer hoy en un solo lugar. A quién
+// cobrar (con mensaje de WhatsApp ya escrito), qué falta por entregar y qué
+// falta por comprar. Todo se calcula con los datos que ya carga la app.
+
+const diasDesde = (fecha) => {
+  if (!fecha) return null;
+  const d = new Date(String(fecha).slice(0, 10) + "T00:00:00");
+  if (isNaN(d)) return null;
+  const hoy = new Date(today() + "T00:00:00");
+  return Math.max(0, Math.round((hoy - d) / 86400000));
+};
+
+// Deja solo dígitos y, si es un celular colombiano de 10 dígitos, le
+// antepone el 57 que pide WhatsApp.
+function telefonoWhatsApp(tel) {
+  const digitos = String(tel || "").replace(/\D/g, "");
+  if (!digitos) return "";
+  if (digitos.length === 10 && digitos.startsWith("3")) return "57" + digitos;
+  return digitos;
+}
+
+function mensajeCobro(grupo) {
+  const primerNombre = grupo.cliente.split(" ")[0];
+  const lineas = grupo.items.map((v) => {
+    const cant = Number(v.cantidad) > 1 ? ` x${miles(v.cantidad)}` : "";
+    const fecha = v.fecha_entrega ? ` (${fmtDate(v.fecha_entrega)})` : "";
+    return `• ${v.nombre_producto || "Producto"}${cant}${fecha}: ${fmt(v.saldo)}`;
+  });
+  return [
+    `¡Hola ${primerNombre}! 💕 Te saluda Alerick Glam.`,
+    `Te comparto el resumen de tu saldo pendiente:`,
+    ``,
+    ...lineas,
+    ``,
+    `*Total pendiente: ${fmt(grupo.total)}*`,
+    ``,
+    `Puedes pagar por Nequi o Daviplata y enviarme el comprobante por aquí. ¡Mil gracias! ✨`,
+  ].join("\n");
+}
+
+function linkWhatsApp(telefono, texto) {
+  const tel = telefonoWhatsApp(telefono);
+  return `https://wa.me/${tel}?text=${encodeURIComponent(texto)}`;
+}
+
+function etiquetaAntiguedad(dias) {
+  if (dias == null) return { texto: "Sin fecha", estilo: styles.pill };
+  if (dias > 60) return { texto: `${dias} días`, estilo: styles.pillRojo };
+  if (dias > 30) return { texto: `${dias} días`, estilo: styles.stockLow };
+  return { texto: `${dias} días`, estilo: styles.stockPill };
+}
+
+function HoyTab({ ventas, abonos, porComprar, clientes, onGuardarTelefono, onAddAbono, onUpdateAbono, onDeleteAbono, onUpdateFechaEntrega, onIrA }) {
+  const [abiertos, setAbiertos] = useState({});
+  const [copiado, setCopiado] = useState("");
+  const [orden, setOrden] = useState("antiguedad");
+
+  const telefonoPorCliente = new Map(clientes.map((c) => [c.nombre, c.telefono || ""]));
+
+  // ---- Cobros: ventas con saldo, agrupadas por cliente ----
+  const cobrosMap = new Map();
+  for (const v of ventas) {
+    if (!(Number(v.saldo) > 0)) continue;
+    const cliente = (v.cliente || "").trim() || "Sin cliente";
+    if (!cobrosMap.has(cliente)) cobrosMap.set(cliente, { cliente, items: [], total: 0, dias: null });
+    const g = cobrosMap.get(cliente);
+    g.items.push(v);
+    g.total += Number(v.saldo) || 0;
+    const dias = diasDesde(v.fecha_entrega || v.created_at);
+    if (dias != null && (g.dias == null || dias > g.dias)) g.dias = dias;
+  }
+  const cobros = Array.from(cobrosMap.values()).sort((a, b) =>
+    orden === "monto" ? b.total - a.total : (b.dias ?? -1) - (a.dias ?? -1) || b.total - a.total
+  );
+  for (const g of cobros) g.items.sort((a, b) => (a.fecha_entrega || "").localeCompare(b.fecha_entrega || ""));
+
+  const totalPorCobrar = cobros.reduce((s, g) => s + g.total, 0);
+  const totalVencido = cobros.reduce(
+    (s, g) => s + g.items.filter((v) => (diasDesde(v.fecha_entrega || v.created_at) ?? 0) > 60).reduce((x, v) => x + Number(v.saldo || 0), 0),
+    0
+  );
+
+  // ---- Por entregar: ventas sin fecha de entrega ----
+  const entregasMap = new Map();
+  for (const v of ventas) {
+    if (v.fecha_entrega) continue;
+    const cliente = (v.cliente || "").trim() || "Sin cliente";
+    if (!entregasMap.has(cliente)) entregasMap.set(cliente, { cliente, items: [] });
+    entregasMap.get(cliente).items.push(v);
+  }
+  const entregas = Array.from(entregasMap.values()).sort((a, b) => a.cliente.localeCompare(b.cliente, "es"));
+  const totalEntregas = entregas.reduce((s, g) => s + g.items.length, 0);
+
+  // ---- Por comprar ----
+  const pendientesCompra = porComprar.filter((pc) => pc.status === "Por comprar");
+
+  function toggle(cliente) {
+    setAbiertos((prev) => ({ ...prev, [cliente]: !prev[cliente] }));
+  }
+
+  async function copiarMensaje(grupo) {
+    try {
+      await navigator.clipboard.writeText(mensajeCobro(grupo));
+      setCopiado(grupo.cliente);
+      setTimeout(() => setCopiado(""), 2000);
+    } catch {
+      /* el portapapeles puede no estar disponible; no es crítico */
+    }
+  }
+
+  function marcarEntregado(grupo) {
+    grupo.items.forEach((v) => onUpdateFechaEntrega(v.id, today()));
+  }
+
+  return (
+    <div>
+      <div style={styles.statRow}>
+        <StatCard label="Por cobrar" value={fmt(totalPorCobrar)} accent />
+        <StatCard label="Clientes que deben" value={cobros.length} />
+        <StatCard label="Vencido (+60 días)" value={fmt(totalVencido)} />
+        <StatCard label="Por entregar" value={totalEntregas} />
+        <StatCard label="Por comprar" value={pendientesCompra.length} />
+      </div>
+
+      {/* ---------- COBROS ---------- */}
+      <div style={styles.toolbar}>
+        <h3 style={{ ...styles.sectionTitle, margin: 0, display: "flex", alignItems: "center", gap: 8 }}>
+          <Wallet size={17} /> Cobros pendientes
+        </h3>
+        <div style={styles.inlineRow}>
+          <span style={styles.paginationInfo}>Ordenar por</span>
+          <button type="button" style={{ ...styles.ghostBtn, ...(orden === "antiguedad" ? styles.ghostBtnActive : {}), padding: "6px 12px" }} onClick={() => setOrden("antiguedad")}>Más antiguos</button>
+          <button type="button" style={{ ...styles.ghostBtn, ...(orden === "monto" ? styles.ghostBtnActive : {}), padding: "6px 12px" }} onClick={() => setOrden("monto")}>Mayor saldo</button>
+        </div>
+      </div>
+      <p style={{ ...styles.paginationInfo, margin: "-6px 0 12px" }}>
+        Escribe el celular del cliente una sola vez y queda guardado. El botón de WhatsApp abre el chat con el mensaje ya escrito: solo revisas y le das enviar.
+      </p>
+
+      <div style={{ ...styles.tableWrap, marginBottom: 28 }}>
+        <table style={styles.table}>
+          <thead>
+            <tr>
+              <th style={styles.th}>Cliente</th>
+              <th style={styles.th}>Saldo</th>
+              <th style={styles.th}>Deuda más antigua</th>
+              <th style={styles.th}>Celular</th>
+              <th style={styles.th}>Cobrar</th>
+            </tr>
+          </thead>
+          <tbody>
+            {cobros.length === 0 && (
+              <tr><td colSpan={5} style={styles.emptyCell}>Nadie te debe nada. 🎉</td></tr>
+            )}
+            {cobros.map((g) => {
+              const abierto = !!abiertos[g.cliente];
+              const ant = etiquetaAntiguedad(g.dias);
+              const tel = telefonoPorCliente.get(g.cliente) || "";
+              const sinCliente = g.cliente === "Sin cliente";
+              return (
+                <Fragment key={g.cliente}>
+                  <tr>
+                    <td style={styles.td}>
+                      <button type="button" style={styles.expandBtn} onClick={() => toggle(g.cliente)} title="Ver productos y registrar pagos">
+                        {abierto ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                        <strong>{g.cliente}</strong>
+                        <span style={styles.paginationInfo}>({g.items.length})</span>
+                      </button>
+                    </td>
+                    <td style={{ ...styles.td, fontWeight: 600 }}>{fmt(g.total)}</td>
+                    <td style={styles.td}><span style={{ ...ant.estilo, padding: "3px 10px", borderRadius: 20, fontSize: 12, fontWeight: 600 }}>{ant.texto}</span></td>
+                    <td style={styles.td}>
+                      {sinCliente ? <span style={styles.paginationInfo}>—</span> : (
+                        <input
+                          key={g.cliente + tel}
+                          type="tel"
+                          inputMode="tel"
+                          placeholder="300 123 4567"
+                          defaultValue={tel}
+                          style={{ ...styles.priceInput, width: 130 }}
+                          onBlur={(e) => { if (e.target.value.trim() !== tel) onGuardarTelefono(g.cliente, e.target.value); }}
+                          onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                        />
+                      )}
+                    </td>
+                    <td style={styles.td}>
+                      <div style={styles.inlineRow}>
+                        <a
+                          href={linkWhatsApp(tel, mensajeCobro(g))}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={styles.whatsappBtn}
+                          title={tel ? "Abrir WhatsApp con el mensaje de cobro" : "Sin celular guardado: WhatsApp te pedirá elegir el contacto"}
+                        >
+                          <MessageCircle size={14} /> WhatsApp
+                        </a>
+                        <button type="button" style={styles.iconBtn} onClick={() => copiarMensaje(g)} title="Copiar mensaje">
+                          {copiado === g.cliente ? <Check size={15} color="#2E7D32" /> : <Copy size={15} />}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                  {abierto && g.items.map((v) => (
+                    <tr key={v.id} style={{ background: "#FFFBFA" }}>
+                      <td style={{ ...styles.tdMuted, paddingLeft: 38 }}>
+                        {v.nombre_producto || "Producto"}{Number(v.cantidad) > 1 ? ` x${miles(v.cantidad)}` : ""}
+                      </td>
+                      <td style={styles.tdMuted}>{fmt(v.saldo)} <span style={{ fontSize: 11 }}>de {fmt(v.valor_total)}</span></td>
+                      <td style={styles.tdMuted}>{fmtDate(v.fecha_entrega)}</td>
+                      <td style={styles.tdMuted} colSpan={2}>
+                        <div style={styles.inlineRow}>
+                          <span style={{ fontSize: 12 }}>Abonado:</span>
+                          <AbonosCell
+                            venta={v}
+                            abonos={abonos.filter((a) => a.venta_id === v.id)}
+                            onAdd={onAddAbono}
+                            onUpdate={onUpdateAbono}
+                            onDelete={onDeleteAbono}
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </Fragment>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {/* ---------- POR ENTREGAR ---------- */}
+      <h3 style={{ ...styles.sectionTitle, display: "flex", alignItems: "center", gap: 8 }}>
+        <Truck size={17} /> Por entregar <span style={styles.paginationInfo}>(ventas sin fecha de entrega)</span>
+      </h3>
+      <div style={{ ...styles.tableWrap, marginBottom: 28 }}>
+        <table style={styles.table}>
+          <thead>
+            <tr>
+              <th style={styles.th}>Cliente</th>
+              <th style={styles.th}>Productos</th>
+              <th style={styles.th}></th>
+            </tr>
+          </thead>
+          <tbody>
+            {entregas.length === 0 && (
+              <tr><td colSpan={3} style={styles.emptyCell}>No hay entregas pendientes.</td></tr>
+            )}
+            {entregas.map((g) => (
+              <tr key={g.cliente}>
+                <td style={{ ...styles.td, fontWeight: 600, verticalAlign: "top" }}>{g.cliente}</td>
+                <td style={styles.td}>
+                  {g.items.map((v) => (
+                    <div key={v.id}>{v.nombre_producto || "Producto"}{Number(v.cantidad) > 1 ? ` x${miles(v.cantidad)}` : ""}</div>
+                  ))}
+                </td>
+                <td style={{ ...styles.td, verticalAlign: "top" }}>
+                  <button type="button" style={{ ...styles.ghostBtn, padding: "6px 12px", whiteSpace: "nowrap" }} onClick={() => marcarEntregado(g)}>
+                    <Check size={14} /> Entregado hoy
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* ---------- POR COMPRAR ---------- */}
+      <div style={styles.toolbar}>
+        <h3 style={{ ...styles.sectionTitle, margin: 0, display: "flex", alignItems: "center", gap: 8 }}>
+          <ClipboardList size={17} /> Por comprar
+        </h3>
+        <button type="button" style={styles.linkBtn} onClick={() => onIrA("porcomprar")}>Ver todo →</button>
+      </div>
+      <div style={styles.tableWrap}>
+        <table style={styles.table}>
+          <thead>
+            <tr>
+              <th style={styles.th}>Producto</th>
+              <th style={styles.th}>Tono</th>
+              <th style={styles.th}>Cant.</th>
+              <th style={styles.th}>Para</th>
+            </tr>
+          </thead>
+          <tbody>
+            {pendientesCompra.length === 0 && (
+              <tr><td colSpan={4} style={styles.emptyCell}>No hay nada pendiente por comprar.</td></tr>
+            )}
+            {pendientesCompra.map((pc) => (
+              <tr key={pc.id}>
+                <td style={styles.td}>{pc.producto}{pc.sku ? <span style={styles.paginationInfo}> · {pc.sku}</span> : null}</td>
+                <td style={styles.tdMuted}>{pc.tono || "—"}</td>
+                <td style={styles.td}>{miles(pc.cantidad)}</td>
+                <td style={styles.tdMuted}>{pc.cliente || "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
   );
 }
 
@@ -2722,6 +3054,9 @@ const styles = {
   stockPill: { background: "#EAF6F4", color: "#3F8F87", padding: "3px 10px", borderRadius: 20, fontSize: 12, fontWeight: 600 },
   skuEnInventario: { background: "#E6F4EA", color: "#2E7D32", fontWeight: 600, borderColor: "#A5D6A7" },
   stockLow: { background: "#FCF1DC", color: "#A9791F" },
+  pillRojo: { background: "#FDECEC", color: "#B4453F" },
+  expandBtn: { display: "inline-flex", alignItems: "center", gap: 6, background: "none", border: "none", padding: 0, cursor: "pointer", color: "#3B2A33", fontFamily: "'Poppins', sans-serif", fontSize: 13, textAlign: "left" },
+  whatsappBtn: { display: "inline-flex", alignItems: "center", gap: 6, background: "#25D366", color: "#fff", borderRadius: 8, padding: "6px 12px", fontSize: 12.5, fontWeight: 600, textDecoration: "none", whiteSpace: "nowrap" },
   iconBtn: { background: "transparent", border: "none", color: "#B89099", cursor: "pointer", padding: 6, borderRadius: 6 },
   abonoBtn: { display: "inline-flex", alignItems: "center", gap: 6, border: "1px solid #EEDEE0", borderRadius: 8, padding: "6px 10px", fontSize: 13, fontFamily: "'Poppins', sans-serif", background: "#fff", color: "#3B2A33", cursor: "pointer" },
   abonoCount: { background: "#F1E3E8", color: "#B84C71", borderRadius: 20, padding: "1px 7px", fontSize: 11, fontWeight: 700 },

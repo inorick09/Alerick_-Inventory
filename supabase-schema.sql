@@ -231,6 +231,10 @@ create table if not exists clientes (
   created_at timestamptz not null default now()
 );
 
+-- Teléfono de WhatsApp de cada cliente (opcional), para el botón "Cobrar por
+-- WhatsApp" de la pestaña Hoy. Seguro de re-correr.
+alter table clientes add column if not exists telefono text;
+
 create or replace function fn_normalizar_cliente()
 returns trigger
 language plpgsql
