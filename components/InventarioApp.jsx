@@ -1317,7 +1317,14 @@ function ComprasTab({ productos, compras, ventas, clientes, onAdd, onDelete, onU
     try {
       const fd = new FormData();
       fd.append("factura", file);
-      const res = await fetch("/api/parse-factura", { method: "POST", body: fd });
+      // El endpoint exige una sesión iniciada: se envía el token de Supabase
+      // del usuario para que el servidor verifique quién está subiendo el PDF.
+      const { data: { session } } = await supabase.auth.getSession();
+      const res = await fetch("/api/parse-factura", {
+        method: "POST",
+        body: fd,
+        headers: session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {},
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "No se pudo procesar la factura.");
       setPreviewFactura({
