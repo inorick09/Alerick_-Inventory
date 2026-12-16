@@ -14,7 +14,11 @@ const fmtDate = (d) => {
   if (isNaN(dt)) return d;
   return dt.toLocaleDateString("es-CO", { day: "2-digit", month: "short", year: "numeric" });
 };
-const today = () => new Date().toISOString().slice(0, 10);
+// Fecha de hoy (AAAA-MM-DD) en hora de Colombia. toISOString() usa UTC, así que
+// después de las 7 pm en Colombia devolvía el día siguiente.
+const ZONA_HORARIA = "America/Bogota";
+const fechaColombia = (date) => new Intl.DateTimeFormat("en-CA", { timeZone: ZONA_HORARIA }).format(date);
+const today = () => fechaColombia(new Date());
 const miles = (n) => new Intl.NumberFormat("es-CO").format(Number(n) || 0);
 
 const QUIEN_PAGO_OPCIONES = ["Erick", "Aleja", "Nequi"];
@@ -617,7 +621,10 @@ function RevertirButton({ onRevertir, puedeRevertir }) {
 
 const diasDesde = (fecha) => {
   if (!fecha) return null;
-  const d = new Date(String(fecha).slice(0, 10) + "T00:00:00");
+  const str = String(fecha);
+  // Si es un timestamp (p. ej. created_at), se toma el día según la hora de Colombia.
+  const dia = str.length > 10 && !isNaN(new Date(str)) ? fechaColombia(new Date(str)) : str.slice(0, 10);
+  const d = new Date(dia + "T00:00:00");
   if (isNaN(d)) return null;
   const hoy = new Date(today() + "T00:00:00");
   return Math.max(0, Math.round((hoy - d) / 86400000));
@@ -2413,7 +2420,7 @@ function exportResumenPDF(resumenAgrupado) {
     </style>
   </head><body>
     <h1>Resumen: agotado y por comprar</h1>
-    <p class="meta">Generado el ${escapeHtml(new Date().toLocaleDateString("es-CO", { day: "2-digit", month: "long", year: "numeric" }))}</p>
+    <p class="meta">Generado el ${escapeHtml(new Date().toLocaleDateString("es-CO", { day: "2-digit", month: "long", year: "numeric", timeZone: ZONA_HORARIA }))}</p>
     <table>
       <thead><tr><th>Producto</th><th>SKU</th><th>Tono</th><th>Cantidad</th><th>Comentario</th></tr></thead>
       <tbody>${rows.join("") || `<tr><td colspan="5">No hay productos agotados ni por comprar.</td></tr>`}</tbody>
