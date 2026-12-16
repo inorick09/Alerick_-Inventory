@@ -65,6 +65,10 @@ alter table compras add column if not exists cantidad_a_inventario numeric not n
 alter table ventas add column if not exists compra_id uuid references compras(id) on delete set null;
 create index if not exists ventas_compra_id_idx on ventas(compra_id);
 
+-- Cliente para quien se compró cada línea (compras por pedido). Vacío = para
+-- inventario. Al copiar la compra a Ventas, la app ya trae este cliente.
+alter table compras add column if not exists cliente text;
+
 -- fecha_entrega ahora acepta valores vacíos (antes era NOT NULL, lo que forzaba
 -- fechas placeholder tipo 0001-01-01 en registros importados sin fecha real):
 alter table ventas alter column fecha_entrega drop not null;
@@ -358,6 +362,11 @@ create trigger trg_normalizar_cliente_ventas
 drop trigger if exists trg_normalizar_cliente_por_comprar on por_comprar;
 create trigger trg_normalizar_cliente_por_comprar
   before insert or update of cliente on por_comprar
+  for each row execute function fn_normalizar_cliente();
+
+drop trigger if exists trg_normalizar_cliente_compras on compras;
+create trigger trg_normalizar_cliente_compras
+  before insert or update of cliente on compras
   for each row execute function fn_normalizar_cliente();
 
 -- Habilita el acceso en tiempo real (para que ambos vean los cambios del otro al instante)

@@ -208,6 +208,7 @@ export default function InventarioApp() {
     const { data, error } = await supabase.from("compras").insert({
       producto_id: c.productoId, nombre_producto: c.nombreProducto, sku: c.sku, cantidad: c.cantidad, valor_unitario: c.valorUnitario,
       valor_total: c.valorTotal, fecha: c.fecha, quien_pago: c.quienPago, factura: c.factura,
+      ...(c.cliente ? { cliente: c.cliente } : {}),
     }).select().single();
     if (error) setError("No se pudo guardar la compra.");
     else {
@@ -1190,11 +1191,11 @@ function InventarioTab({ productos, clientes, onAdd, onDelete, onUpdate, onMover
 
 // También se usa desde Compras ("Copiar a ventas"): ahí `producto` es
 // { nombre, cantidad: unidades libres de la compra } y cambian los textos.
-function MoverAVentaModal({ producto, clientes, onClose, onConfirm, titulo = "Mover a ventas", etiquetaDisponible = "Disponible en inventario" }) {
+function MoverAVentaModal({ producto, clientes, onClose, onConfirm, titulo = "Mover a ventas", etiquetaDisponible = "Disponible en inventario", clienteInicial = "", cantidadInicial, nota }) {
   const [form, setForm] = useState({
-    cantidad: String(Number(producto.cantidad) || 1),
+    cantidad: String(cantidadInicial || Number(producto.cantidad) || 1),
     precioVenta: "",
-    cliente: "",
+    cliente: clienteInicial || "",
     fechaEntrega: "",
     fechaPago: "",
     abono: "",
@@ -1233,6 +1234,7 @@ function MoverAVentaModal({ producto, clientes, onClose, onConfirm, titulo = "Mo
         <p style={{ fontSize: 13, color: "#8B6B76", margin: "0 0 16px" }}>
           <strong>{producto.nombre}</strong> · {etiquetaDisponible}: {disponible}
         </p>
+        {nota && <p style={{ fontSize: 12.5, color: "#5C4650", margin: "-8px 0 14px" }}>{nota}</p>}
         <form onSubmit={submit}>
           <div style={styles.formGrid}>
             <Field label="Cantidad a vender *">
@@ -1296,10 +1298,11 @@ function ComprasTab({ productos, compras, ventas, clientes, onAdd, onDelete, onU
     const enInventario = Number(c.cantidad_a_inventario) || 0;
     return { vendidas, enInventario, libres: (Number(c.cantidad) || 0) - vendidas - enInventario };
   };
-  const [form, setForm] = useState({ nombreProducto: "", sku: "", cantidad: "1", valorUnitario: "", fecha: today(), quienPago: "", factura: "" });
+  const [form, setForm] = useState({ nombreProducto: "", sku: "", cantidad: "1", valorUnitario: "", fecha: today(), quienPago: "", factura: "", cliente: "" });
   const [facturaFiltro, setFacturaFiltro] = useState("");
   const [productoFiltroDetalle, setProductoFiltroDetalle] = useState("");
   const [skuFiltroDetalle, setSkuFiltroDetalle] = useState("");
+  const [clienteFiltroDetalle, setClienteFiltroDetalle] = useState("");
 
   // ---- Importar factura en PDF ----
   const fileInputRef = useRef(null);
@@ -1378,6 +1381,7 @@ function ComprasTab({ productos, compras, ventas, clientes, onAdd, onDelete, onU
         fecha: previewFactura.fecha,
         quien_pago: previewFactura.quienPago,
         factura: previewFactura.factura.trim(),
+        ...(it.cliente ? { cliente: it.cliente } : {}),
       };
     });
     const resultado = await onImportMany(filas);
@@ -1398,8 +1402,9 @@ function ComprasTab({ productos, compras, ventas, clientes, onAdd, onDelete, onU
       sku: form.sku.trim(),
       cantidad, valorUnitario, valorTotal: cantidad * valorUnitario,
       fecha: form.fecha, quienPago: form.quienPago.trim(), factura: form.factura.trim(),
+      cliente: form.cliente.trim(),
     });
-    setForm({ nombreProducto: "", sku: "", cantidad: "1", valorUnitario: "", fecha: today(), quienPago: "", factura: "" });
+    setForm({ nombreProducto: "", sku: "", cantidad: "1", valorUnitario: "", fecha: today(), quienPago: "", factura: "", cliente: "" });
     setShowForm(false);
   }
 
@@ -1431,12 +1436,13 @@ function ComprasTab({ productos, compras, ventas, clientes, onAdd, onDelete, onU
   }
   const resumenFacturas = Array.from(facturasMap.values()).sort((a, b) => (b.fechaMax || "").localeCompare(a.fechaMax || ""));
 
-  const hayFiltrosDetalle = facturaFiltro !== "" || productoFiltroDetalle.trim() !== "" || skuFiltroDetalle.trim() !== "";
+  const hayFiltrosDetalle = facturaFiltro !== "" || productoFiltroDetalle.trim() !== "" || skuFiltroDetalle.trim() !== "" || clienteFiltroDetalle.trim() !== "";
   const sorted = hayFiltrosDetalle
     ? compras.filter((c) =>
         (!facturaFiltro || facturaKey(c) === facturaFiltro) &&
         (!productoFiltroDetalle.trim() || productoNombreValor(c).toLowerCase().includes(productoFiltroDetalle.trim().toLowerCase())) &&
-        (!skuFiltroDetalle.trim() || (c.sku || "").toLowerCase().includes(skuFiltroDetalle.trim().toLowerCase()))
+        (!skuFiltroDetalle.trim() || (c.sku || "").toLowerCase().includes(skuFiltroDetalle.trim().toLowerCase())) &&
+        (!clienteFiltroDetalle.trim() || (c.cliente || "").toLowerCase().includes(clienteFiltroDetalle.trim().toLowerCase()))
       )
     : [];
 
@@ -1526,12 +1532,13 @@ function ComprasTab({ productos, compras, ventas, clientes, onAdd, onDelete, onU
                   <th style={styles.th}>Cant.</th>
                   <th style={styles.th}>Valor unit.</th>
                   <th style={styles.th}>Total</th>
+                  <th style={styles.th} title="Si lo compraste por pedido de un cliente, elígelo aquí. Déjalo vacío si es para inventario.">Para el cliente</th>
                   <th style={styles.th}></th>
                 </tr>
               </thead>
               <tbody>
                 {previewFactura.items.length === 0 && (
-                  <tr><td colSpan={7} style={styles.emptyCell}>No se detectaron productos en el PDF.</td></tr>
+                  <tr><td colSpan={8} style={styles.emptyCell}>No se detectaron productos en el PDF.</td></tr>
                 )}
                 {previewFactura.items.map((it) => (
                   <tr key={it._id} style={!it.incluir ? { opacity: 0.45 } : undefined}>
@@ -1551,6 +1558,13 @@ function ComprasTab({ productos, compras, ventas, clientes, onAdd, onDelete, onU
                       <input type="number" min="0" style={{ ...styles.input, width: 100 }} value={it.valorUnitario} onChange={(e) => actualizarItemPreview(it._id, { valorUnitario: e.target.value })} />
                     </td>
                     <td style={styles.td}>{fmt((Number(it.cantidad) || 0) * (Number(it.valorUnitario) || 0))}</td>
+                    <td style={styles.td}>
+                      <ClienteSelect
+                        value={it.cliente || ""} clientes={clientes} width={170}
+                        placeholder="Para inventario"
+                        onChange={(nuevo) => actualizarItemPreview(it._id, { cliente: nuevo })}
+                      />
+                    </td>
                     <td style={styles.td}>
                       <button style={styles.iconBtn} onClick={() => eliminarItemPreview(it._id)} title="Quitar línea"><Trash2 size={15} /></button>
                     </td>
@@ -1605,6 +1619,13 @@ function ComprasTab({ productos, compras, ventas, clientes, onAdd, onDelete, onU
             <Field label="N.º de factura *">
               <input style={styles.input} value={form.factura} onChange={(e) => setForm({ ...form, factura: e.target.value })} required />
             </Field>
+            <Field label="Para el cliente">
+              <ClienteSelect
+                value={form.cliente} clientes={clientes} inputStyle={styles.input}
+                placeholder="Para inventario (sin cliente)"
+                onChange={(nuevo) => setForm({ ...form, cliente: nuevo })}
+              />
+            </Field>
           </div>
           <div style={styles.formActions}>
             <button type="button" style={styles.ghostBtn} onClick={() => setShowForm(false)}>Cancelar</button>
@@ -1654,11 +1675,15 @@ function ComprasTab({ productos, compras, ventas, clientes, onAdd, onDelete, onU
             <label style={styles.label}>SKU</label>
             <input style={styles.input} placeholder="Buscar por SKU…" value={skuFiltroDetalle} onChange={(e) => setSkuFiltroDetalle(e.target.value)} />
           </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 160 }}>
+            <label style={styles.label}>Cliente</label>
+            <input style={styles.input} placeholder="Buscar por cliente…" value={clienteFiltroDetalle} onChange={(e) => setClienteFiltroDetalle(e.target.value)} />
+          </div>
           {hayFiltrosDetalle && (
             <button
               type="button"
               style={{ ...styles.ghostBtn, alignSelf: "flex-end" }}
-              onClick={() => { setFacturaFiltro(""); setProductoFiltroDetalle(""); setSkuFiltroDetalle(""); }}
+              onClick={() => { setFacturaFiltro(""); setProductoFiltroDetalle(""); setSkuFiltroDetalle(""); setClienteFiltroDetalle(""); }}
             >
               Limpiar filtros
             </button>
@@ -1671,15 +1696,16 @@ function ComprasTab({ productos, compras, ventas, clientes, onAdd, onDelete, onU
             <tr>
               <th style={styles.th}>Fecha</th><th style={styles.th}>Producto</th><th style={styles.th}>SKU</th><th style={styles.th}>Cant.</th>
               <th style={styles.th}>Valor unit.</th><th style={styles.th}>Total</th><th style={styles.th}>Quién pagó</th>
-              <th style={styles.th}>Factura</th><th style={styles.th} title="Unidades copiadas a ventas / a inventario / sin asignar">Vendido · Inv. · Libres</th>
+              <th style={styles.th}>Factura</th><th style={styles.th}>Para el cliente</th>
+              <th style={styles.th} title="Unidades copiadas a ventas / a inventario / sin asignar">Vendido · Inv. · Libres</th>
               <th style={styles.th}></th>
             </tr>
           </thead>
           <tbody>
             {sorted.length === 0 && (
               <tr>
-                <td colSpan={10} style={styles.emptyCell}>
-                  {hayFiltrosDetalle ? "Ningún resultado coincide con los filtros." : "Selecciona una factura o busca por producto/SKU arriba para ver el detalle de las compras."}
+                <td colSpan={11} style={styles.emptyCell}>
+                  {hayFiltrosDetalle ? "Ningún resultado coincide con los filtros." : "Selecciona una factura o busca por producto, SKU o cliente arriba para ver el detalle de las compras."}
                 </td>
               </tr>
             )}
@@ -1710,6 +1736,13 @@ function ComprasTab({ productos, compras, ventas, clientes, onAdd, onDelete, onU
                 <td style={styles.td}>
                   <TextCellInput value={c.factura} onSave={(nuevo) => onUpdate(c.id, { factura: nuevo })} width={110} />
                 </td>
+                <td style={styles.td}>
+                  <ClienteSelect
+                    value={c.cliente || ""} clientes={clientes} width={150}
+                    placeholder="Para inventario"
+                    onChange={(nuevo) => onUpdate(c.id, { cliente: nuevo || null })}
+                  />
+                </td>
                 <td style={{ ...styles.td, whiteSpace: "nowrap" }}>
                   {ctl.vendidas} · {ctl.enInventario} ·{" "}
                   <strong style={{ color: ctl.libres < 0 ? "#B3261E" : ctl.libres > 0 ? "#2E7D32" : "#8B6B76" }}>{ctl.libres}</strong>
@@ -1723,7 +1756,7 @@ function ComprasTab({ productos, compras, ventas, clientes, onAdd, onDelete, onU
                   <button
                     style={{ ...styles.iconBtn, opacity: sinLibres ? 0.35 : 1 }} disabled={sinLibres}
                     onClick={() => setCopiandoAVenta(c)}
-                    title={sinLibres ? "No quedan unidades libres de esta compra" : "Copiar a ventas"}
+                    title={sinLibres ? "No quedan unidades libres de esta compra" : c.cliente ? `Copiar a ventas para ${c.cliente}` : "Copiar a ventas"}
                   ><TrendingUp size={15} /></button>
                   <button style={styles.iconBtn} onClick={() => onDelete(c.id)} title="Eliminar compra"><Trash2 size={15} /></button>
                 </td>
@@ -1752,6 +1785,8 @@ function ComprasTab({ productos, compras, ventas, clientes, onAdd, onDelete, onU
           clientes={clientes}
           titulo="Copiar a ventas"
           etiquetaDisponible={`Factura ${copiandoAVenta.factura || "—"} · Unidades libres de esta compra`}
+          clienteInicial={copiandoAVenta.cliente || ""}
+          nota="Si no vendes todas las unidades, las que sobren quedan libres en la compra y puedes pasarlas al inventario con el botón de la caja."
           onClose={() => setCopiandoAVenta(null)}
           onConfirm={async (datos) => {
             const ok = await onCopiarAVenta({ ...copiandoAVenta, nombre_producto: productoNombreValor(copiandoAVenta) }, datos);
@@ -2961,7 +2996,7 @@ function UbicacionSelect({ value, onSave }) {
 // "+ Nuevo cliente…" abre un campo de texto: al confirmar, el nombre se guarda
 // tal cual y el trigger de la base de datos lo registra en el catálogo, así que
 // en la próxima carga ya aparece como una opción más de la lista.
-function ClienteSelect({ value, clientes, onChange, width, inputStyle, required }) {
+function ClienteSelect({ value, clientes, onChange, width, inputStyle, required, placeholder = "Selecciona un cliente…" }) {
   const [modoNuevo, setModoNuevo] = useState(false);
   const [draft, setDraft] = useState("");
 
@@ -3007,7 +3042,7 @@ function ClienteSelect({ value, clientes, onChange, width, inputStyle, required 
         onChange(e.target.value);
       }}
     >
-      <option value="">Selecciona un cliente…</option>
+      <option value="">{placeholder}</option>
       {opciones.map((n) => <option key={n} value={n}>{n}</option>)}
       <option value="__nuevo__">+ Nuevo cliente…</option>
     </select>
